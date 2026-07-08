@@ -1,0 +1,20 @@
+{
+  "name": "health-agent",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "build": "tsup src/health-cli.ts --format cjs --out-dir dist",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.600.0",
+    "@aws-sdk/client-kms": "^3.600.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsup": "^8.0.0",
+    "typescript": "^5.5.0",
+    "vitest": "^2.0.0"
+  }
+}

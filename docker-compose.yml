@@ -1,0 +1,35 @@
+services:
+  app:
+    build: .
+    environment:
+      STATE_BUCKET: ""            # leave blank for local; medical records/forum log written under ./data
+
+      # OpenClaw LLM provider — set in .env
+      GROQ_API_KEY: "${GROQ_API_KEY}"
+
+      # Gateway auth — set in .env; OpenClaw reads this env var directly. The local
+      # frontend/curl client needs the same value.
+      OPENCLAW_GATEWAY_TOKEN: "${OPENCLAW_GATEWAY_TOKEN}"
+
+      # Medical-records envelope encryption — set in .env (a real KMS key ARN/alias;
+      # there's no local KMS emulator, so this must point at a real AWS key even for local dev)
+      MEDICAL_RECORDS_KMS_KEY_ID: "${MEDICAL_RECORDS_KMS_KEY_ID}"
+
+      # Telegram — secondary channel, set in .env
+      TELEGRAM_BOT_TOKEN: "${TELEGRAM_BOT_TOKEN}"
+      TELEGRAM_CHAT_ID: "${TELEGRAM_CHAT_ID}"
+
+      # AWS creds (needed even locally: KMS calls always hit real AWS, S3 only if STATE_BUCKET is set)
+      AWS_ACCESS_KEY_ID: ""
+      AWS_SECRET_ACCESS_KEY: ""
+      AWS_DEFAULT_REGION: eu-west-2
+
+    ports:
+      # Reach the gateway's HTTP API directly; no ALB/CloudFront in local dev.
+      # 18789 is OpenClaw's default gateway port (docs.openclaw.ai/gateway).
+      - "18789:18789"
+
+    volumes:
+      - ./data:/app/data
+
+    restart: unless-stopped

@@ -1,0 +1,52 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  id-token: write  # required for OIDC
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: eu-west-2
+
+      - name: Login to ECR
+        id: ecr-login
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push Docker image
+        id: build
+        run: |
+          ECR_REPO="${{ steps.ecr-login.outputs.registry }}/health-agent"
+          IMAGE_URI="${ECR_REPO}:${{ github.sha }}"
+          docker build --platform linux/amd64 -t "$IMAGE_URI" -t "${ECR_REPO}:latest" .
+          docker push "$IMAGE_URI"
+          docker push "${ECR_REPO}:latest"
+          echo "image_uri=$IMAGE_URI" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+
+      - name: Terraform apply
+        working-directory: infra
+        run: |
+          terraform init
+          terraform apply -auto-approve \
+            -var "ecr_image_uri=${{ steps.build.outputs.image_uri }}" \
+            -var "groq_api_key=${{ secrets.GROQ_API_KEY }}" \
+            -var "gateway_token=${{ secrets.GATEWAY_TOKEN }}" \
+            -var "telegram_bot_token=${{ secrets.TELEGRAM_BOT_TOKEN }}" \
+            -var "telegram_chat_id=${{ secrets.TELEGRAM_CHAT_ID }}" \
+            -var "billing_alert_email=${{ secrets.BILLING_ALERT_EMAIL }}" \
+            -var "github_repo=${{ github.repository }}"
