@@ -192,6 +192,66 @@ data "aws_cloudfront_origin_request_policy" "all_viewer" {
   name = "Managed-AllViewer"
 }
 
+# CORS: OpenClaw's gateway isn't designed for direct browser access (its own docs say to put a
+# reverse proxy with CORS support in front of it) — confirmed the hard way when a real browser
+# fetch() got blocked (the gateway 405s on OPTIONS with no CORS headers at all, unlike curl
+# which doesn't enforce CORS and never surfaced this). CloudFront is already that reverse proxy,
+# so it does the CORS work instead of the origin, via two small CloudFront Functions rather than
+# a response-headers-policy: AWS's own `cors_config` policy type has special CORS-aware logic
+# that was empirically found to strip headers already set by a function-generated response
+# (confirmed by toggling it on/off against a live request), and `custom_headers_config` refuses
+# outright to hold CORS-named headers ("InvalidArgument: ... is a CORS header and cannot be set
+# as custom header"). Two functions avoids both problems entirely.
+#
+# access-control-allow-origin is "*" and no credentials mode is used deliberately: the bearer
+# token in the Authorization header is the real access control here, not CORS — this is a
+# prototype behind a shared secret, not a cookie-based auth model.
+
+# Short-circuits OPTIONS preflight at the edge (never reaches the origin, which would 405 it).
+resource "aws_cloudfront_function" "cors_preflight" {
+  name    = "health-agent-cors-preflight"
+  runtime = "cloudfront-js-2.0"
+  comment = "Answers CORS preflight OPTIONS requests directly; the OpenClaw origin returns 405 for OPTIONS"
+  publish = true
+  code    = <<-EOT
+    function handler(event) {
+      var request = event.request;
+      if (request.method === 'OPTIONS') {
+        return {
+          statusCode: 204,
+          statusDescription: 'No Content',
+          headers: {
+            'access-control-allow-origin': { value: '*' },
+            'access-control-allow-methods': { value: 'GET, HEAD, OPTIONS, POST, PUT, PATCH, DELETE' },
+            'access-control-allow-headers': { value: '*' },
+            'access-control-max-age': { value: '600' }
+          }
+        };
+      }
+      return request;
+    }
+  EOT
+}
+
+# Adds CORS headers to real (non-OPTIONS) responses. viewer-response functions don't run when
+# the origin returns 400+, but our real completions return 200, so this is unaffected by that
+# restriction (it's only relevant to the OPTIONS/405 case, which the function above short-circuits
+# before it ever reaches the origin or this function).
+resource "aws_cloudfront_function" "cors_add_headers" {
+  name    = "health-agent-cors-add-headers"
+  runtime = "cloudfront-js-2.0"
+  comment = "Adds CORS headers to real chat-completion responses"
+  publish = true
+  code    = <<-EOT
+    function handler(event) {
+      var response = event.response;
+      response.headers['access-control-allow-origin'] = { value: '*' };
+      response.headers['access-control-expose-headers'] = { value: '*' };
+      return response;
+    }
+  EOT
+}
+
 resource "aws_cloudfront_distribution" "gateway" {
   enabled = true
   comment = "health-agent gateway"
@@ -219,6 +279,16 @@ resource "aws_cloudfront_distribution" "gateway" {
     cached_methods             = ["GET", "HEAD"]
     cache_policy_id            = data.aws_cloudfront_cache_policy.disabled.id
     origin_request_policy_id   = data.aws_cloudfront_origin_request_policy.all_viewer.id
+
+    function_association {
+      event_type   = "viewer-request"
+      function_arn = aws_cloudfront_function.cors_preflight.arn
+    }
+
+    function_association {
+      event_type   = "viewer-response"
+      function_arn = aws_cloudfront_function.cors_add_headers.arn
+    }
   }
 
   restrictions {
