@@ -10,3 +10,4 @@ infra/terraform.tfvars
 frontend/node_modules/
 frontend/dist/
 frontend/.env
+*.tfplan

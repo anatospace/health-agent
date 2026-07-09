@@ -45,6 +45,7 @@ jobs:
           terraform apply -auto-approve \
             -var "ecr_image_uri=${{ steps.build.outputs.image_uri }}" \
             -var "groq_api_key=${{ secrets.GROQ_API_KEY }}" \
+            -var "anthropic_api_key=${{ secrets.ANTHROPIC_API_KEY }}" \
             -var "gateway_token=${{ secrets.GATEWAY_TOKEN }}" \
             -var "telegram_bot_token=${{ secrets.TELEGRAM_BOT_TOKEN }}" \
             -var "telegram_chat_id=${{ secrets.TELEGRAM_CHAT_ID }}" \

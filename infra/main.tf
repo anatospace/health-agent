@@ -22,7 +22,11 @@ variable "monthly_budget_usd"   { default = "20" }
 variable "github_repo"          { description = "GitHub \"org/repo\" allowed to assume the CI role, e.g. anatospace/health-agent — update once the repo exists" }
 
 variable "groq_api_key" {
-  description = "Groq API key for OpenClaw's small-model provider"
+  description = "Groq API key for OpenClaw's small-model provider — kept configured but no longer the active model (Groq's free-tier TPM limits couldn't accommodate OpenClaw's baseline context size for any model tried)"
+  sensitive   = true
+}
+variable "anthropic_api_key" {
+  description = "Anthropic API key — active model provider (Claude Haiku), switched to after Groq's free tier proved too restrictive"
   sensitive   = true
 }
 variable "gateway_token" {
@@ -201,6 +205,10 @@ resource "aws_cloudfront_distribution" "gateway" {
       https_port             = 443
       origin_protocol_policy = "http-only"
       origin_ssl_protocols   = ["TLSv1.2"]
+      # CloudFront's default origin_read_timeout (30s) was shorter than how long a real chat
+      # completion (Groq call + agent processing) can take — confirmed via a live 504 at
+      # exactly 30s. 60 is the max settable without an AWS support ticket.
+      origin_read_timeout = 60
     }
   }
 
@@ -307,6 +315,12 @@ resource "aws_ssm_parameter" "groq_api_key" {
   value = var.groq_api_key
 }
 
+resource "aws_ssm_parameter" "anthropic_api_key" {
+  name  = "/health-agent/anthropic-api-key"
+  type  = "SecureString"
+  value = var.anthropic_api_key
+}
+
 resource "aws_ssm_parameter" "gateway_token" {
   name  = "/health-agent/gateway-token"
   type  = "SecureString"
@@ -402,6 +416,7 @@ resource "aws_iam_role_policy" "ecs_execution_ssm" {
       Action   = ["ssm:GetParameters", "kms:Decrypt"]
       Resource = [
         aws_ssm_parameter.groq_api_key.arn,
+        aws_ssm_parameter.anthropic_api_key.arn,
         aws_ssm_parameter.gateway_token.arn,
         aws_ssm_parameter.telegram_bot_token.arn,
         "arn:aws:kms:${var.aws_region}:*:key/*"
@@ -448,6 +463,7 @@ resource "aws_ecs_task_definition" "health_agent" {
 
     secrets = [
       { name = "GROQ_API_KEY",            valueFrom = aws_ssm_parameter.groq_api_key.arn },
+      { name = "ANTHROPIC_API_KEY",       valueFrom = aws_ssm_parameter.anthropic_api_key.arn },
       { name = "OPENCLAW_GATEWAY_TOKEN",  valueFrom = aws_ssm_parameter.gateway_token.arn },
       { name = "TELEGRAM_BOT_TOKEN",      valueFrom = aws_ssm_parameter.telegram_bot_token.arn },
     ]
@@ -481,6 +497,19 @@ resource "aws_ecs_service" "health_agent" {
     container_name   = "health-agent"
     container_port   = var.gateway_port
   }
+
+  # Bumped generously while the exact runtime-setup bottleneck is still being diagnosed via
+  # the entrypoint's new timing logs (see docker-entrypoint.sh) — unblocks testing now rather
+  # than continuing to chase startup time via trial and error.
+  health_check_grace_period_seconds = 240
+
+  # desired_count is 1, and both old+new tasks share the same Telegram bot token — a
+  # standard rolling deployment (which briefly runs both at once) causes them to fight over
+  # Telegram's getUpdates long-poll ("terminated by other getUpdates request"). Stop-then-start
+  # avoids that overlap entirely, at the cost of a few seconds of downtime per deploy (fine for
+  # a personal single-instance service).
+  deployment_minimum_healthy_percent = 0
+  deployment_maximum_percent         = 100
 
   force_new_deployment   = true
   enable_execute_command = true
@@ -595,13 +624,10 @@ resource "aws_budgets_budget_action" "ecs_hard_stop" {
 
 # ---- GitHub Actions OIDC ----
 
-resource "aws_iam_openid_connect_provider" "github" {
-  url             = "https://token.actions.githubusercontent.com"
-  client_id_list  = ["sts.amazonaws.com"]
-  thumbprint_list = [
-    "6938fd4d98bab03faadb97b34396831e3780aea1",
-    "1c58a3a8518e8759bf075b76b750d4f2df264fcd",
-  ]
+# Reused, not created: AWS allows only one OIDC provider per URL per account, and
+# job-scout's Terraform already created this one for token.actions.githubusercontent.com.
+data "aws_iam_openid_connect_provider" "github" {
+  url = "https://token.actions.githubusercontent.com"
 }
 
 resource "aws_iam_role" "github_actions" {
@@ -610,7 +636,7 @@ resource "aws_iam_role" "github_actions" {
     Version = "2012-10-17"
     Statement = [{
       Effect    = "Allow"
-      Principal = { Federated = aws_iam_openid_connect_provider.github.arn }
+      Principal = { Federated = data.aws_iam_openid_connect_provider.github.arn }
       Action    = "sts:AssumeRoleWithWebIdentity"
       Condition = {
         StringEquals = {

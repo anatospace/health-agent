@@ -23,8 +23,11 @@ RUN curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o /tm
     && /tmp/aws/install \
     && rm -rf /tmp/awscliv2.zip /tmp/aws
 
-# OpenClaw
-RUN npm install -g openclaw
+# OpenClaw + the Groq provider plugin, baked in at build time rather than installed on every
+# container start — a cold-start install (npm download + extract) was slow/variable enough to
+# blow past the ALB health check's unhealthy threshold before the gateway even began listening.
+RUN npm install -g openclaw \
+    && openclaw plugins install @openclaw/groq-provider
 
 # Install app dependencies
 WORKDIR /app
